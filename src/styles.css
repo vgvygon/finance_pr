@@ -210,6 +210,43 @@ ul {
   font-size: 0.875rem;
   gap: 16px;
 }
+.account-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.account-actions > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.auth-page {
+  width: min(1050px, calc(100% - 32px));
+  margin: 70px auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 50px;
+  align-items: start;
+}
+.auth-intro {
+  display: grid;
+  gap: 20px;
+}
+.auth-intro .eyebrow {
+  margin: 0;
+}
+@media (max-width: 640px) {
+  .auth-page {
+    grid-template-columns: 1fr;
+    gap: 28px;
+    margin-block: 32px;
+  }
+  .account-actions {
+    gap: 8px;
+    max-width: 70%;
+  }
+}
 .local-badge {
   color: var(--muted);
   background: var(--surface);

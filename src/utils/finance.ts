@@ -1,4 +1,10 @@
-import type { Budget, Category, Transaction, TransactionDraft, TransactionFilters } from '../types';
+import type {
+  Budget,
+  Category,
+  Transaction,
+  TransactionDraft,
+  TransactionFilters,
+} from '../types.js';
 
 export function localDateTime(date = new Date()) {
   const localDate = [

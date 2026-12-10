@@ -15,5 +15,12 @@
     "noEmit": true,
     "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom"]
   },
-  "include": ["src", "vite.config.ts", ".storybook", "playwright.config.ts", "scripts"]
+  "include": [
+    "src",
+    "vite.config.ts",
+    ".storybook",
+    "playwright*.config.ts",
+    "vitest.server.config.ts",
+    "scripts"
+  ]
 }

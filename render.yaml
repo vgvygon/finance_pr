@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: fintrack
+    runtime: node
+    plan: starter
+    buildCommand: npm ci --include=dev && npm run build:full
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeployTrigger: 'off'
+    disk:
+      name: fintrack-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: '24'
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATABASE_PATH
+        value: /var/data/fintrack.sqlite
+      - key: CORS_ORIGINS
+        value: https://vgvygon.github.io
+      - key: TRUST_PROXY
+        value: '1'

@@ -1,12 +1,12 @@
 import { createAsyncThunk, createSlice, isAnyOf } from '@reduxjs/toolkit';
-import { mockApi } from '../api/mockApi';
+import { api } from '../api/api';
 import type { Budget, BudgetDraft, ResourceState } from '../types';
-export const fetchBudgets = createAsyncThunk('budgets/fetch', () => mockApi.getBudgets());
+export const fetchBudgets = createAsyncThunk('budgets/fetch', () => api.getBudgets());
 export const saveBudget = createAsyncThunk('budgets/save', (draft: BudgetDraft) =>
-  mockApi.saveBudget(draft),
+  api.saveBudget(draft),
 );
 export const deleteBudget = createAsyncThunk('budgets/delete', (id: string) =>
-  mockApi.deleteBudget(id),
+  api.deleteBudget(id),
 );
 const initialState: ResourceState<Budget> = {
   items: [],
@@ -20,15 +20,18 @@ const budgetsSlice = createSlice({
   reducers: {},
   extraReducers: (builder) => {
     builder
-      .addCase(fetchBudgets.pending, (state) => {
+      .addCase(fetchBudgets.pending, (state, action) => {
+        state.requestId = action.meta.requestId;
         state.status = 'loading';
         state.error = null;
       })
       .addCase(fetchBudgets.fulfilled, (state, action) => {
+        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.items = action.payload;
         state.status = 'success';
       })
       .addCase(fetchBudgets.rejected, (state, action) => {
+        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.status = 'error';
         state.error = action.error.message ?? 'Не удалось загрузить бюджеты.';
       })

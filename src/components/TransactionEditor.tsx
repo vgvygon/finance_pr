@@ -6,6 +6,7 @@ import { Input } from './Input';
 import { Select } from './Select';
 import { Button } from './Button';
 import { ErrorState } from './StatePanel';
+import { isMockMode } from '../api/api';
 
 export function TransactionEditor({
   transaction,
@@ -153,7 +154,11 @@ export function TransactionEditor({
           Отмена
         </Button>
       </div>
-      <p className="muted small">Суммы вводятся в рублях. Данные сохраняются в этом браузере.</p>
+      <p className="muted small">
+        {isMockMode
+          ? 'Суммы вводятся в рублях. Данные сохраняются в этом браузере.'
+          : 'Суммы вводятся в рублях. Данные сохраняются в вашем аккаунте.'}
+      </p>
     </form>
   );
 }

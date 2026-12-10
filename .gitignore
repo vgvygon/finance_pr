@@ -1,4 +1,8 @@
 node_modules/
+.npm-cache/
+data/
+dist-server/
+*.sqlite*
 dist/
 storybook-static/
 test-results/

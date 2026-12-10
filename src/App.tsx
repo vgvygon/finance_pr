@@ -12,12 +12,16 @@ import { Overview } from './pages/Overview';
 import { Transactions } from './pages/Transactions';
 import { TransactionForm } from './pages/TransactionForm';
 import { Analytics } from './pages/Analytics';
+import { isMockMode } from './api/api';
+import { signOut } from './store/authSlice';
+import { LegacyImport } from './components/LegacyImport';
 
 export function App() {
   const dispatch = useAppDispatch();
   const transactions = useAppSelector((s) => s.transactions);
   const categories = useAppSelector((s) => s.categories);
   const budgets = useAppSelector((s) => s.budgets);
+  const user = useAppSelector((s) => s.auth.user);
   const location = useLocation();
   const mainRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -97,7 +101,21 @@ export function App() {
       <div className="app-workspace">
         <header className="app-topbar">
           <span className="muted">Личный кабинет</span>
-          <span className="local-badge">Данные в этом браузере</span>
+          {isMockMode ? (
+            <span className="local-badge">Данные в этом браузере</span>
+          ) : (
+            <div className="account-actions">
+              <span className="muted small">{user?.email}</span>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  void dispatch(signOut());
+                }}
+              >
+                Выйти
+              </Button>
+            </div>
+          )}
         </header>
         <main id="main-content" className="app-main" ref={mainRef} tabIndex={-1}>
           {failed ? (
@@ -131,20 +149,24 @@ export function App() {
         </main>
         <footer className="app-footer">
           <span>FinTrack 2026</span>
-          <details>
-            <summary>Демонстрация mock API</summary>
-            <p>
-              Следующий запрос операций завершится контролируемой ошибкой. Нажмите «Повторить
-              запрос», чтобы восстановить экран. Данные сохранятся.
-            </p>
-            <Button
-              variant="secondary"
-              disabled={loading || transactions.saving || budgets.saving}
-              onClick={demoError}
-            >
-              Показать ошибку API
-            </Button>
-          </details>
+          {isMockMode ? (
+            <details>
+              <summary>Демонстрация mock API</summary>
+              <p>
+                Следующий запрос операций завершится контролируемой ошибкой. Нажмите «Повторить
+                запрос», чтобы восстановить экран. Данные сохранятся.
+              </p>
+              <Button
+                variant="secondary"
+                disabled={loading || transactions.saving || budgets.saving}
+                onClick={demoError}
+              >
+                Показать ошибку API
+              </Button>
+            </details>
+          ) : (
+            <LegacyImport />
+          )}
         </footer>
       </div>
     </div>

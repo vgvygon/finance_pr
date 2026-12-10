@@ -1,19 +1,19 @@
 import { createAsyncThunk, createSlice, isAnyOf } from '@reduxjs/toolkit';
-import { mockApi } from '../api/mockApi';
+import { api } from '../api/api';
 import type { ResourceState, Transaction, TransactionDraft, TransactionUpdate } from '../types';
 
 export const fetchTransactions = createAsyncThunk('transactions/fetch', () =>
-  mockApi.getTransactions(),
+  api.getTransactions(),
 );
 export const addTransaction = createAsyncThunk('transactions/add', (draft: TransactionDraft) =>
-  mockApi.addTransaction(draft),
+  api.addTransaction(draft),
 );
 export const updateTransaction = createAsyncThunk(
   'transactions/update',
-  (item: TransactionUpdate) => mockApi.updateTransaction(item),
+  (item: TransactionUpdate) => api.updateTransaction(item),
 );
 export const deleteTransaction = createAsyncThunk('transactions/delete', (id: string) =>
-  mockApi.deleteTransaction(id),
+  api.deleteTransaction(id),
 );
 const initialState: ResourceState<Transaction> = {
   items: [],
@@ -27,15 +27,18 @@ const transactionsSlice = createSlice({
   reducers: {},
   extraReducers: (builder) => {
     builder
-      .addCase(fetchTransactions.pending, (state) => {
+      .addCase(fetchTransactions.pending, (state, action) => {
+        state.requestId = action.meta.requestId;
         state.status = 'loading';
         state.error = null;
       })
       .addCase(fetchTransactions.fulfilled, (state, action) => {
+        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.items = action.payload;
         state.status = 'success';
       })
       .addCase(fetchTransactions.rejected, (state, action) => {
+        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.status = 'error';
         state.error = action.error.message ?? 'Не удалось загрузить операции.';
       })
