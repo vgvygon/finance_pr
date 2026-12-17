@@ -15,6 +15,8 @@ FinTrack показывает баланс, доходы и расходы, пя
 
 ## Публикация на Render
 
+[Лендинг на Render](https://fintrack-finance-pr.onrender.com/), [приложение с авторизацией](https://fintrack-finance-pr.onrender.com/app/) и [проверка доступности API](https://fintrack-finance-pr.onrender.com/api/health).
+
 [Открыть бесплатное развёртывание FinTrack](https://render.com/deploy?repo=https://github.com/vgvygon/finance_pr). Конфигурация [render.yaml](render.yaml) создаёт один веб-сервис на тарифе Free. После развёртывания приложение доступно по пути `/app/`, а проверка API по пути `/api/health` на выданном Render адресе.
 
 Используйте пробные записи. На Render Free файл SQLite удаляется при остановке, перезапуске или повторном развёртывании. На локальном диске SQLite сохраняется между перезапусками. [Условия Render Free](https://render.com/docs/free).
