@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: fintrack-finance-pr
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci --include=dev && npm run build:full
+    startCommand: node dist-server/server/main.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: '24.15.0'
+      - key: SKIP_INSTALL_DEPS
+        value: 'true'
+      - key: VITE_API_URL
+        value: /api

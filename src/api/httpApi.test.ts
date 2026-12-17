@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { httpApi } from './httpApi';
+import { authApi, httpApi, request, TOKEN_KEY } from './httpApi';
 afterEach(() => vi.unstubAllGlobals());
-it('sends an HTTP request and preserves exact monetary/time values', async () => {
+it('sends an authenticated HTTP request and preserves exact monetary/time values', async () => {
+  localStorage.setItem(TOKEN_KEY, 'token');
   const draft = {
     description: 'Test',
     amount: 29,
@@ -21,7 +22,7 @@ it('sends an HTTP request and preserves exact monetary/time values', async () =>
     '/api/transactions',
     expect.objectContaining({
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token' },
       body: JSON.stringify(draft),
     }),
   );
@@ -39,12 +40,34 @@ it('explains connection failures and API errors', async () => {
   );
   await expect(httpApi.getTransactions()).rejects.toThrow('Неверная категория');
 });
-it('handles an empty DELETE response', async () => {
-  const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
-  vi.stubGlobal('fetch', fetcher);
-  expect(await httpApi.deleteTransaction('id')).toBe('id');
-  expect(fetcher).toHaveBeenCalledWith(
-    '/api/transactions/id',
-    expect.objectContaining({ method: 'DELETE' }),
+it('clears an expired session and lets the user sign in again', async () => {
+  localStorage.setItem(TOKEN_KEY, 'token');
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValue(
+        new Response(JSON.stringify({ error: { message: 'Expired' } }), { status: 401 }),
+      ),
   );
+  expect(await authApi.restore()).toBeNull();
+  expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
+});
+it('does not return another account response after the active token changes', async () => {
+  localStorage.setItem(TOKEN_KEY, 'first');
+  let resolve: ((response: Response) => void) | undefined;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      () =>
+        new Promise<Response>((done) => {
+          resolve = done;
+        }),
+    ),
+  );
+  const pending = request('/transactions');
+  localStorage.setItem(TOKEN_KEY, 'second');
+  resolve?.(new Response('[]'));
+  await expect(pending).rejects.toThrow('Сессия изменилась');
+  expect(localStorage.getItem(TOKEN_KEY)).toBe('second');
 });

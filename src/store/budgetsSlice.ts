@@ -20,15 +20,18 @@ const budgetsSlice = createSlice({
   reducers: {},
   extraReducers: (builder) => {
     builder
-      .addCase(fetchBudgets.pending, (state) => {
+      .addCase(fetchBudgets.pending, (state, action) => {
+        state.requestId = action.meta.requestId;
         state.status = 'loading';
         state.error = null;
       })
       .addCase(fetchBudgets.fulfilled, (state, action) => {
+        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.items = action.payload;
         state.status = 'success';
       })
       .addCase(fetchBudgets.rejected, (state, action) => {
+        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.status = 'error';
         state.error = action.error.message ?? 'Не удалось загрузить бюджеты.';
       })

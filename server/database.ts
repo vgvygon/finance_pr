@@ -1,121 +1,156 @@
-import { randomUUID } from 'node:crypto';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { Budget, Category, Transaction } from '../src/types.js';
 import { categories } from '../src/api/categories.js';
-import type { Budget, BudgetDraft, Category, Transaction, TransactionDraft } from '../src/types.js';
 import { schema } from './schema.js';
 
+export interface User {
+  id: string;
+  email: string;
+}
+export interface StoredUser extends User {
+  passwordHash: string;
+}
 const transactionColumns =
   'id,description,amount,type,category_id AS categoryId,date,time,created_at AS createdAt';
 const budgetColumns = 'id,category_id AS categoryId,month,year,limit_amount AS "limit"';
-
 export class Repository {
-  private readonly db: DatabaseSync;
-
+  readonly db: DatabaseSync;
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    try {
-      const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-      // Версия 1 содержала раздельные данные аккаунтов. Её нельзя открыть как общую базу.
-      if (version !== 0 && version !== 2)
-        throw new Error('Несовместимая база FinTrack. Укажите другой файл DATABASE_PATH.');
-      this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
-      this.db.exec(schema);
-      const insert = this.db.prepare(
-        'INSERT OR IGNORE INTO categories(id,name,type) VALUES(?,?,?)',
-      );
-      for (const category of categories) insert.run(category.id, category.name, category.type);
-    } catch (error) {
+    const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
+    if (version !== 0 && version !== 1) {
       this.db.close();
+      throw new Error('Несовместимая версия SQLite. Укажите другой файл DATABASE_PATH.');
+    }
+    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
+    this.db.exec(schema);
+    this.db.function('casefold', { deterministic: true }, (value) =>
+      String(value ?? '').toLocaleLowerCase('ru'),
+    );
+    const insert = this.db.prepare('INSERT OR IGNORE INTO categories(id,name,type) VALUES(?,?,?)');
+    for (const c of categories) insert.run(c.id, c.name, c.type);
+  }
+  // SQL columns and constraints define these row types; assertions stay at this boundary.
+  all<T>(sql: string, ...params: SQLInputValue[]): T[] {
+    return this.db.prepare(sql).all(...params) as unknown as T[];
+  }
+  one<T>(sql: string, ...params: SQLInputValue[]): T | undefined {
+    return this.all<T>(sql, ...params)[0];
+  }
+  atomic<T>(action: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
       throw error;
     }
   }
-
   categories() {
-    return this.db
-      .prepare('SELECT id,name,type FROM categories ORDER BY rowid')
-      .all() as unknown as Category[];
+    return this.all<Category>('SELECT id,name,type FROM categories ORDER BY rowid');
   }
-
-  transactions() {
+  userByEmail(email: string) {
+    return this.one<StoredUser>(
+      'SELECT id,email,password_hash AS passwordHash FROM users WHERE email=?',
+      email,
+    );
+  }
+  addUser(id: string, email: string, passwordHash: string) {
+    this.db.prepare('INSERT INTO users VALUES(?,?,?)').run(id, email, passwordHash);
+  }
+  session(hash: string, now: number) {
+    return this.one<User>(
+      'SELECT users.id,users.email FROM sessions JOIN users ON users.id=sessions.user_id WHERE token_hash=? AND expires_at>?',
+      hash,
+      now,
+    );
+  }
+  addSession(hash: string, user: string, expires: number) {
+    this.db.prepare('DELETE FROM sessions WHERE expires_at<=?').run(Date.now());
+    this.db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(hash, user, expires);
+  }
+  deleteSession(hash: string) {
+    this.db.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash);
+  }
+  transactions(
+    owner: string,
+    where = '',
+    params: SQLInputValue[] = [],
+    order = 'date DESC,time DESC,created_at DESC,rowid ASC',
+  ) {
+    return this.all<Transaction>(
+      'SELECT ' +
+        transactionColumns +
+        ' FROM transactions WHERE owner_id=?' +
+        where +
+        ' ORDER BY ' +
+        order,
+      owner,
+      ...params,
+    );
+  }
+  transaction(owner: string, id: string) {
+    return this.one<Transaction>(
+      'SELECT ' + transactionColumns + ' FROM transactions WHERE owner_id=? AND id=?',
+      owner,
+      id,
+    );
+  }
+  insertTransaction(owner: string, t: Transaction) {
     return this.db
+      .prepare('INSERT INTO transactions VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(owner, t.id, t.description, t.amount, t.type, t.categoryId, t.date, t.time, t.createdAt)
+      .changes;
+  }
+  updateTransaction(owner: string, t: Transaction) {
+    this.db
       .prepare(
-        `SELECT ${transactionColumns} FROM transactions ORDER BY date DESC, time DESC, created_at DESC`,
+        'UPDATE transactions SET description=?,amount=?,type=?,category_id=?,date=?,time=? WHERE owner_id=? AND id=?',
       )
-      .all() as unknown as Transaction[];
+      .run(t.description, t.amount, t.type, t.categoryId, t.date, t.time, owner, t.id);
   }
-
-  transaction(id: string) {
+  deleteTransaction(owner: string, id: string) {
+    return this.db.prepare('DELETE FROM transactions WHERE owner_id=? AND id=?').run(owner, id)
+      .changes;
+  }
+  nextCreatedAt(owner: string) {
+    const row = this.one<{ latest: number | null }>(
+      'SELECT MAX(created_at) AS latest FROM transactions WHERE owner_id=?',
+      owner,
+    );
+    return Math.max(Date.now(), (row?.latest ?? -1) + 1);
+  }
+  budgets(owner: string) {
+    return this.all<Budget>(
+      'SELECT ' + budgetColumns + ' FROM budgets WHERE owner_id=? ORDER BY rowid',
+      owner,
+    );
+  }
+  budget(owner: string, id: string) {
+    return this.one<Budget>(
+      'SELECT ' + budgetColumns + ' FROM budgets WHERE owner_id=? AND id=?',
+      owner,
+      id,
+    );
+  }
+  insertBudget(owner: string, b: Budget) {
     return this.db
-      .prepare(`SELECT ${transactionColumns} FROM transactions WHERE id=?`)
-      .get(id) as unknown as Transaction | undefined;
+      .prepare('INSERT INTO budgets VALUES(?,?,?,?,?,?)')
+      .run(owner, b.id, b.categoryId, b.month, b.year, b.limit).changes;
   }
-
-  createTransaction(draft: TransactionDraft) {
-    // Даже при двух записях за миллисекунду следующая получает более позднюю метку.
-    return this.db
-      .prepare(
-        `INSERT INTO transactions (id, description, amount, type, category_id, date, time, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, MAX(?, COALESCE((SELECT MAX(created_at) FROM transactions), 0) + 1))
-       RETURNING ${transactionColumns}`,
-      )
-      .get(
-        randomUUID(),
-        draft.description,
-        draft.amount,
-        draft.type,
-        draft.categoryId,
-        draft.date,
-        draft.time,
-        Date.now(),
-      ) as unknown as Transaction;
+  updateBudget(owner: string, b: Budget) {
+    this.db
+      .prepare('UPDATE budgets SET limit_amount=? WHERE owner_id=? AND id=?')
+      .run(b.limit, owner, b.id);
   }
-
-  updateTransaction(id: string, draft: TransactionDraft) {
-    return this.db
-      .prepare(
-        `UPDATE transactions SET description=?, amount=?, type=?, category_id=?, date=?, time=?
-       WHERE id=? RETURNING ${transactionColumns}`,
-      )
-      .get(
-        draft.description,
-        draft.amount,
-        draft.type,
-        draft.categoryId,
-        draft.date,
-        draft.time,
-        id,
-      ) as unknown as Transaction | undefined;
+  deleteBudget(owner: string, id: string) {
+    return this.db.prepare('DELETE FROM budgets WHERE owner_id=? AND id=?').run(owner, id).changes;
   }
-
-  deleteTransaction(id: string) {
-    return this.db.prepare('DELETE FROM transactions WHERE id=?').run(id).changes;
-  }
-
-  budgets() {
-    return this.db
-      .prepare(`SELECT ${budgetColumns} FROM budgets ORDER BY rowid`)
-      .all() as unknown as Budget[];
-  }
-
-  saveBudget(draft: BudgetDraft) {
-    const id = randomUUID();
-    const item = this.db
-      .prepare(
-        `INSERT INTO budgets (id, category_id, month, year, limit_amount) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(category_id,year,month) DO UPDATE SET limit_amount=excluded.limit_amount
-       RETURNING ${budgetColumns}`,
-      )
-      .get(id, draft.categoryId, draft.month, draft.year, draft.limit) as unknown as Budget;
-    return { item, created: item.id === id };
-  }
-
-  deleteBudget(id: string) {
-    return this.db.prepare('DELETE FROM budgets WHERE id=?').run(id).changes;
-  }
-
   close() {
     this.db.close();
   }

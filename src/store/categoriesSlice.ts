@@ -14,15 +14,18 @@ const categoriesSlice = createSlice({
   reducers: {},
   extraReducers: (builder) => {
     builder
-      .addCase(fetchCategories.pending, (state) => {
+      .addCase(fetchCategories.pending, (state, action) => {
+        state.requestId = action.meta.requestId;
         state.status = 'loading';
         state.error = null;
       })
       .addCase(fetchCategories.fulfilled, (state, action) => {
+        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.items = action.payload;
         state.status = 'success';
       })
       .addCase(fetchCategories.rejected, (state, action) => {
+        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.status = 'error';
         state.error = action.error.message ?? 'Не удалось загрузить категории.';
       });

@@ -1,12 +1,24 @@
-import { expect, test } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Page } from '@playwright/test';
+const password = 'FinTrack-test-1234';
+async function createAccount(page: Page) {
+  const email = 'user-' + randomUUID() + '@example.test';
+  await page.getByRole('button', { name: 'Создать аккаунт', exact: true }).click();
+  await page.getByLabel('Электронная почта').fill(email);
+  await page.getByLabel('Пароль').fill(password);
+  await page.getByRole('button', { name: 'Зарегистрироваться', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Обзор финансов' })).toBeVisible();
+  return email;
+}
 
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-10T09:00:00Z'));
 });
-test('Лендинг, обзор, операции и месячный лимит через реальный API', async ({ page }) => {
+test('Регистрация, операции, лимит и повторный вход через реальный API', async ({ page }) => {
   await page.goto('./');
   await page.getByRole('link', { name: 'Открыть FinTrack', exact: true }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Обзор финансов' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Вход в FinTrack' })).toBeVisible();
+  const email = await createAccount(page);
   await expect(page.getByText('Начните с первой операции')).toBeVisible();
   await page.getByRole('link', { name: 'Добавить операцию', exact: true }).first().click();
   await page.getByLabel('Описание', { exact: true }).fill('Покупка через сервер');
@@ -50,7 +62,11 @@ test('Лендинг, обзор, операции и месячный лими�
   await expect(food.getByRole('button', { name: 'Установить лимит' })).toBeVisible();
   await page.getByRole('link', { name: 'Обзор', exact: true }).click();
   await expect(page.locator('.balance-card')).toContainText('-200,00');
-  await page.reload();
+  await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Вход в FinTrack' })).toBeVisible();
+  await page.getByLabel('Электронная почта').fill(email);
+  await page.getByLabel('Пароль').fill(password);
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
   await expect(page.getByText('Покупка через сервер', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Операции', exact: true }).click();
   await page.getByRole('button', { name: 'Редактировать операции' }).click();

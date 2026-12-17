@@ -1,5 +1,6 @@
 import express, { type ErrorRequestHandler } from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import { Repository } from './database.js';
 import { FinanceService } from './service.js';
 import { HttpError } from './validation.js';
@@ -8,11 +9,17 @@ export interface ServerOptions {
   dbPath: string;
   origins: string[];
   staticDirectory?: string;
+  limitAuth?: boolean;
+  trustProxy?: boolean;
 }
 export function createServerApp(options: ServerOptions) {
   const repository = new Repository(options.dbPath);
   const app = express();
   app.disable('x-powered-by');
+  if (options.trustProxy) app.set('trust proxy', 1);
+  app.use(
+    helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }),
+  );
   app.use('/api', (_req, res, next) => {
     res.set('Cache-Control', 'no-store');
     next();
@@ -25,11 +32,11 @@ export function createServerApp(options: ServerOptions) {
         else callback(new HttpError(403, 'CORS', 'Этот origin не разрешён.'));
       },
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
     }),
   );
   app.use(express.json());
-  app.use('/api', createRouter(new FinanceService(repository)));
+  app.use('/api', createRouter(new FinanceService(repository), options.limitAuth));
   app.use('/api', (_req, _res, next) =>
     next(new HttpError(404, 'NOT_FOUND', 'Маршрут API не найден.')),
   );

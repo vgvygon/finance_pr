@@ -1,47 +1,119 @@
-import type { Repository } from './database.js';
-import { budgetDraft, HttpError, transactionDraft } from './validation.js';
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+import type { Budget, Transaction } from '../src/types.js';
+import { Repository, type User } from './database.js';
+import {
+  budgetDraft,
+  credentials,
+  HttpError,
+  transactionDraft,
+  transactionQuery,
+} from './validation.js';
 
+const deriveKey = promisify(scrypt);
+export const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 export class FinanceService {
-  constructor(private readonly repo: Repository) {}
-
-  categories() {
-    return this.repo.categories();
+  constructor(readonly repo: Repository) {}
+  private createSession(user: User) {
+    const token = randomBytes(32).toString('hex');
+    this.repo.addSession(tokenHash(token), user.id, Date.now() + 7 * 24 * 60 * 60 * 1000);
+    return { user, token };
   }
-
-  list() {
-    return this.repo.transactions();
+  async register(body: unknown) {
+    const { email, password } = credentials(body);
+    if (this.repo.userByEmail(email))
+      throw new HttpError(409, 'EMAIL_EXISTS', 'Эта почта уже зарегистрирована.');
+    const salt = randomBytes(16).toString('hex');
+    const key = (await deriveKey(password, salt, 64)) as Buffer;
+    // Recheck after the asynchronous password derivation, before inserting.
+    if (this.repo.userByEmail(email))
+      throw new HttpError(409, 'EMAIL_EXISTS', 'Эта почта уже зарегистрирована.');
+    const user = { id: randomUUID(), email };
+    return this.repo.atomic(() => {
+      this.repo.addUser(user.id, email, salt + ':' + key.toString('hex'));
+      return this.createSession(user);
+    });
   }
-
-  get(id: string) {
-    const item = this.repo.transaction(id);
+  async login(body: unknown) {
+    const { email, password } = credentials(body);
+    const stored = this.repo.userByEmail(email);
+    const [salt, expected] = stored?.passwordHash.split(':') ?? [
+      'nonexistent-user-salt',
+      '0'.repeat(128),
+    ];
+    const key = (await deriveKey(password, salt, 64)) as Buffer;
+    if (!stored || !timingSafeEqual(key, Buffer.from(expected, 'hex')))
+      throw new HttpError(401, 'UNAUTHORIZED', 'Неверная почта или пароль.');
+    return this.createSession({ id: stored.id, email: stored.email });
+  }
+  authorize(authorization?: string) {
+    const match = /^Bearer ([a-f0-9]{64})$/.exec(authorization ?? '');
+    const user = match ? this.repo.session(tokenHash(match[1]), Date.now()) : undefined;
+    if (!user) throw new HttpError(401, 'UNAUTHORIZED', 'Войдите в аккаунт. Сессия могла истечь.');
+    return user;
+  }
+  list(owner: string, query: Record<string, unknown>) {
+    const filters = transactionQuery(query);
+    return this.repo.transactions(owner, filters.where, filters.params, filters.order);
+  }
+  get(owner: string, id: string) {
+    const item = this.repo.transaction(owner, id);
     if (!item) throw new HttpError(404, 'NOT_FOUND', 'Операция не найдена.');
     return item;
   }
-
-  create(body: unknown) {
-    return this.repo.createTransaction(transactionDraft(body, this.categories()));
+  create(owner: string, body: unknown) {
+    const draft = transactionDraft(body, this.repo.categories());
+    return this.repo.atomic(() => {
+      const item: Transaction = {
+        ...draft,
+        id: randomUUID(),
+        createdAt: this.repo.nextCreatedAt(owner),
+      };
+      this.repo.insertTransaction(owner, item);
+      return item;
+    });
   }
-
-  update(id: string, body: unknown) {
-    const item = this.repo.updateTransaction(id, transactionDraft(body, this.categories()));
-    if (!item) throw new HttpError(404, 'NOT_FOUND', 'Операция не найдена.');
+  update(owner: string, id: string, body: unknown) {
+    const original = this.get(owner, id);
+    const draft = transactionDraft(body, this.repo.categories(), original.time === null);
+    const item: Transaction = { ...draft, id: original.id, createdAt: original.createdAt };
+    this.repo.updateTransaction(owner, item);
     return item;
   }
-
-  remove(id: string) {
-    if (!this.repo.deleteTransaction(id))
+  remove(owner: string, id: string) {
+    if (!this.repo.deleteTransaction(owner, id))
       throw new HttpError(404, 'NOT_FOUND', 'Операция не найдена.');
   }
-
-  budgets() {
-    return this.repo.budgets();
+  saveBudget(owner: string, body: unknown, id?: string) {
+    const draft = budgetDraft(body, this.repo.categories());
+    const existing = id
+      ? this.repo.budget(owner, id)
+      : this.repo
+          .budgets(owner)
+          .find(
+            (b) =>
+              b.categoryId === draft.categoryId && b.month === draft.month && b.year === draft.year,
+          );
+    if (id && !existing) throw new HttpError(404, 'NOT_FOUND', 'Лимит не найден.');
+    if (
+      id &&
+      existing &&
+      (existing.categoryId !== draft.categoryId ||
+        existing.month !== draft.month ||
+        existing.year !== draft.year)
+    )
+      throw new HttpError(
+        400,
+        'VALIDATION',
+        'Категорию и месяц существующего лимита менять нельзя.',
+      );
+    const item: Budget = { ...draft, id: existing?.id ?? randomUUID() };
+    if (existing) this.repo.updateBudget(owner, item);
+    else this.repo.insertBudget(owner, item);
+    return { item, created: !existing };
   }
-
-  saveBudget(body: unknown) {
-    return this.repo.saveBudget(budgetDraft(body, this.categories()));
-  }
-
-  removeBudget(id: string) {
-    if (!this.repo.deleteBudget(id)) throw new HttpError(404, 'NOT_FOUND', 'Лимит не найден.');
+  removeBudget(owner: string, id: string) {
+    if (!this.repo.deleteBudget(owner, id))
+      throw new HttpError(404, 'NOT_FOUND', 'Лимит не найден.');
   }
 }

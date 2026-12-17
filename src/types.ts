@@ -32,6 +32,7 @@ export interface Database {
 }
 export type RequestStatus = 'idle' | 'loading' | 'success' | 'error';
 export interface ResourceState<T> {
+  requestId?: string;
   items: T[];
   status: RequestStatus;
   error: string | null;

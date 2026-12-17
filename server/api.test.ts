@@ -1,14 +1,48 @@
-import { once } from 'node:events';
-import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Budget, Transaction } from '../src/types.js';
 import { createServerApp } from './app.js';
+import type { Budget, Transaction } from '../src/types.js';
 
-const origin = 'http://127.0.0.1:5173';
+let instance: ReturnType<typeof createServerApp>;
+let server: ReturnType<typeof instance.app.listen>;
+let base: string;
+async function start(path = ':memory:') {
+  instance = createServerApp({
+    dbPath: path,
+    origins: ['https://frontend.test'],
+    limitAuth: false,
+  });
+  server = instance.app.listen(0, '127.0.0.1');
+  await new Promise<void>((done) => server.once('listening', done));
+  base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api';
+}
+async function stop() {
+  await new Promise<void>((done, reject) =>
+    server.close((error) => (error ? reject(error) : done())),
+  );
+  instance.repository.close();
+}
+beforeEach(() => start());
+afterEach(() => stop());
+async function call(path: string, method = 'GET', body?: unknown, token?: string, origin?: string) {
+  return fetch(base + path, {
+    method,
+    headers: {
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(origin ? { Origin: origin } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+}
+const credentials = { email: 'owner@example.test', password: 'FinTrack-test-1234' };
+async function register(email = credentials.email) {
+  const response = await call('/auth/register', 'POST', { ...credentials, email });
+  expect(response.status).toBe(201);
+  return (await response.json()) as { token: string; user: { id: string; email: string } };
+}
 const draft = {
   description: 'Продукты',
   amount: 12345,
@@ -17,147 +51,192 @@ const draft = {
   date: '2026-12-10',
   time: '12:34',
 };
-const budget = { categoryId: 'food', month: 12, year: 2026, limit: 100000 };
-
-async function start(dbPath: string) {
-  const { app, repository } = createServerApp({ dbPath, origins: [origin] });
-  const server = app.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api';
-  return {
-    base,
-    async stop() {
-      await new Promise<void>((done, reject) =>
-        server.close((error) => (error ? reject(error) : done())),
-      );
-      repository.close();
-    },
-  };
-}
-
-let api: Awaited<ReturnType<typeof start>>;
-let directory: string;
-let path: string;
-
-beforeEach(async () => {
-  directory = mkdtempSync(join(tmpdir(), 'fintrack-test-'));
-  path = join(directory, 'test.sqlite');
-  api = await start(path);
-});
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await api.stop();
-  unlinkSync(path);
-  rmdirSync(directory);
-});
-
-function call(resource: string, method = 'GET', body?: unknown) {
-  return fetch(api.base + resource, {
-    method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+describe('Real HTTP API with isolated SQLite', () => {
+  it('passes a complete CRUD scenario with immutable creation time', async () => {
+    const { token } = await register();
+    const created = await call('/transactions', 'POST', draft, token);
+    expect(created.status).toBe(201);
+    const item = (await created.json()) as Transaction;
+    expect(item).toMatchObject(draft);
+    expect(item.createdAt).toBeTypeOf('number');
+    expect((await call('/transactions/' + item.id, 'GET', undefined, token)).status).toBe(200);
+    const response = await call(
+      '/transactions/' + item.id,
+      'PUT',
+      { ...draft, amount: 20000, createdAt: 0, owner_id: 'someone' },
+      token,
+    );
+    expect(await response.json()).toMatchObject({
+      amount: 20000,
+      createdAt: item.createdAt,
+      time: '12:34',
+    });
+    expect((await call('/transactions', 'GET', undefined, token)).status).toBe(200);
+    expect((await call('/transactions/' + item.id, 'DELETE', undefined, token)).status).toBe(204);
+    expect((await call('/transactions/' + item.id, 'GET', undefined, token)).status).toBe(404);
+    expect(await (await call('/transactions', 'GET', undefined, token)).json()).toEqual([]);
   });
-}
-
-it('создаёт, читает, изменяет и удаляет операцию без входа', async () => {
-  expect(await (await call('/transactions')).json()).toEqual([]);
-  const created = await call('/transactions', 'POST', draft);
-  expect(created.status).toBe(201);
-  const item = (await created.json()) as Transaction;
-  expect(item).toMatchObject({ ...draft, id: expect.any(String), createdAt: expect.any(Number) });
-  const url = '/transactions/' + item.id;
-  expect(created.headers.get('location')).toBe('/api' + url);
-  expect(await (await call(url)).json()).toEqual(item);
-  const changed = await call(url, 'PUT', { ...draft, amount: 20000, createdAt: 1 });
-  expect(changed.status).toBe(200);
-  expect(await changed.json()).toEqual({ ...item, amount: 20000 });
-  expect((await call(url, 'DELETE')).status).toBe(204);
-  expect((await call(url)).status).toBe(404);
-  expect((await call(url, 'PUT', draft)).status).toBe(404);
-  expect((await call(url, 'DELETE')).status).toBe(404);
-});
-
-it('упорядочивает записи за день по времени и моменту создания', async () => {
-  vi.spyOn(Date, 'now').mockReturnValue(1800000000000);
-  for (const [description, time] of [
-    ['А', '15:00'],
-    ['Б', '10:00'],
-    ['В', '15:00'],
-  ]) {
-    expect((await call('/transactions', 'POST', { ...draft, description, time })).status).toBe(201);
-  }
-  const items = (await (await call('/transactions')).json()) as Transaction[];
-  expect(items.map((item) => item.description)).toEqual(['В', 'А', 'Б']);
-  expect(items[0].createdAt).toBeGreaterThan(items[1].createdAt!);
-});
-
-it('сохраняет операции и лимиты после перезапуска, обновляет лимит без дублей', async () => {
-  const transaction = await (await call('/transactions', 'POST', draft)).json();
-  const response = await call('/budgets', 'POST', budget);
-  expect(response.status).toBe(201);
-  const item = (await response.json()) as Budget;
-  const changed = await call('/budgets', 'POST', { ...budget, limit: 500 });
-  expect(changed.status).toBe(200);
-  await api.stop();
-  api = await start(path);
-  expect(await (await call('/transactions')).json()).toEqual([transaction]);
-  expect(await (await call('/budgets')).json()).toEqual([{ ...item, limit: 500 }]);
-  expect((await call('/budgets/' + item.id, 'DELETE')).status).toBe(204);
-  expect((await call('/budgets/' + item.id, 'DELETE')).status).toBe(404);
-});
-
-it('проверяет суммы, категории, даты, время и лимиты на сервере', async () => {
-  for (const fields of [
-    { amount: 0 },
-    { amount: 1.2 },
-    { description: ' ' },
-    { date: '2026-02-29' },
-    { time: '24:00' },
-    { time: null },
-    { categoryId: 'salary' },
-  ]) {
-    const response = await call('/transactions', 'POST', { ...draft, ...fields });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ error: { code: 'VALIDATION' } });
-  }
-  for (const fields of [{ categoryId: 'salary' }, { month: 13 }, { limit: 0 }]) {
-    expect((await call('/budgets', 'POST', { ...budget, ...fields })).status).toBe(400);
-  }
-  expect(await (await call('/transactions')).json()).toEqual([]);
-});
-
-it('отвечает понятной ошибкой на некорректный JSON и неизвестный маршрут', async () => {
-  const bad = await fetch(api.base + '/transactions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{',
+  it('validates amount, category/type, time, JSON and missing resources', async () => {
+    const { token } = await register();
+    for (const invalid of [
+      { amount: -1 },
+      { amount: 1.5 },
+      { type: 'income' },
+      { time: '25:00' },
+      { date: '2026-02-30' },
+    ]) {
+      const response = await call('/transactions', 'POST', { ...draft, ...invalid }, token);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toHaveProperty('error.message');
+    }
+    expect((await call('/transactions/missing', 'PUT', draft, token)).status).toBe(404);
+    expect((await call('/transactions/missing', 'DELETE', undefined, token)).status).toBe(404);
+    expect((await call('/missing', 'GET', undefined, token)).status).toBe(404);
+    const badJson = await fetch(base + '/transactions', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: '{broken',
+    });
+    expect(badJson.status).toBe(400);
+    expect(await badJson.json()).toHaveProperty('error.code', 'INVALID_JSON');
   });
-  expect(bad.status).toBe(400);
-  expect(await bad.json()).toMatchObject({ error: { code: 'INVALID_JSON' } });
-  const missing = await call('/unknown');
-  expect(missing.status).toBe(404);
-  expect(await missing.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
-});
-
-it('разрешает CORS только для указанных адресов', async () => {
-  const url = api.base + '/categories';
-  const allowed = await fetch(url, { headers: { Origin: origin } });
-  expect(allowed.headers.get('access-control-allow-origin')).toBe(origin);
-  expect(await allowed.json()).toContainEqual({ id: 'food', name: 'Продукты', type: 'expense' });
-  const blocked = await fetch(url, { headers: { Origin: 'https://example.test' } });
-  expect(blocked.status).toBe(403);
-  expect(blocked.headers.has('access-control-allow-origin')).toBe(false);
-});
-
-it('не открывает прежнюю базу с разделением данных по аккаунтам', () => {
-  const oldPath = join(directory, 'previous.sqlite');
-  const old = new DatabaseSync(oldPath);
-  try {
-    old.exec('PRAGMA user_version=1');
-    expect(() => createServerApp({ dbPath: oldPath, origins: [] })).toThrow('Несовместимая база');
-    expect(old.prepare('PRAGMA user_version').get()?.user_version).toBe(1);
-  } finally {
-    old.close();
-    unlinkSync(oldPath);
-  }
+  it('isolates every user resource and keeps password/session secrets out of responses and database tokens', async () => {
+    const first = await register();
+    const second = await register('second@example.test');
+    const item = (await (
+      await call('/transactions', 'POST', draft, first.token)
+    ).json()) as Transaction;
+    expect(await (await call('/transactions', 'GET', undefined, second.token)).json()).toEqual([]);
+    for (const method of ['GET', 'PUT', 'DELETE'])
+      expect(
+        (
+          await call(
+            '/transactions/' + item.id,
+            method,
+            method === 'PUT' ? draft : undefined,
+            second.token,
+          )
+        ).status,
+      ).toBe(404);
+    const budget = (await (
+      await call(
+        '/budgets',
+        'POST',
+        { categoryId: 'food', month: 12, year: 2026, limit: 50000 },
+        first.token,
+      )
+    ).json()) as Budget;
+    expect((await call('/budgets/' + budget.id, 'DELETE', undefined, second.token)).status).toBe(
+      404,
+    );
+    expect(await (await call('/budgets', 'GET', undefined, second.token)).json()).toEqual([]);
+    expect((await call('/transactions')).status).toBe(401);
+    expect((await call('/auth/me', 'GET', undefined, first.token)).status).toBe(200);
+    expect(first).not.toHaveProperty('passwordHash');
+    const user = instance.repository.userByEmail(credentials.email)!;
+    expect(user.passwordHash).not.toContain(credentials.password);
+    expect(
+      instance.repository.db
+        .prepare('SELECT token_hash FROM sessions')
+        .all()
+        .some((row) => row.token_hash === first.token),
+    ).toBe(false);
+  });
+  it('supports registration conflicts, login, revocation and expiry', async () => {
+    const first = await register();
+    expect((await call('/auth/register', 'POST', credentials)).status).toBe(409);
+    expect(
+      (await call('/auth/login', 'POST', { ...credentials, password: 'wrong-password' })).status,
+    ).toBe(401);
+    expect(
+      (await call('/auth/register', 'POST', { email: 'invalid', password: 'short' })).status,
+    ).toBe(400);
+    const login = await call('/auth/login', 'POST', credentials);
+    expect(login.status).toBe(200);
+    expect((await call('/auth/session', 'DELETE', undefined, first.token)).status).toBe(204);
+    expect((await call('/transactions', 'GET', undefined, first.token)).status).toBe(401);
+    const session = (await login.json()) as { token: string };
+    instance.repository.db.exec('UPDATE sessions SET expires_at=0');
+    expect((await call('/transactions', 'GET', undefined, session.token)).status).toBe(401);
+  });
+  it('persists users, operations and budgets after restarting the server with the same database', async () => {
+    mkdirSync('test-results', { recursive: true });
+    const path = resolve(mkdtempSync(resolve('test-results/api-persistence-')), 'db.sqlite');
+    await stop();
+    await start(path);
+    const { token } = await register();
+    const item = (await (await call('/transactions', 'POST', draft, token)).json()) as Transaction;
+    await call(
+      '/budgets',
+      'POST',
+      { categoryId: 'food', month: 12, year: 2026, limit: 50000 },
+      token,
+    );
+    await stop();
+    await start(path);
+    const login = (await (await call('/auth/login', 'POST', credentials)).json()) as {
+      token: string;
+    };
+    expect(
+      await (await call('/transactions/' + item.id, 'GET', undefined, login.token)).json(),
+    ).toEqual(item);
+    expect(await (await call('/budgets', 'GET', undefined, login.token)).json()).toHaveLength(1);
+  });
+  it('upserts monthly budgets without duplicates and deletes them without deleting operations', async () => {
+    const { token } = await register();
+    const draftBudget = { categoryId: 'food', month: 12, year: 2026, limit: 50000 };
+    const response = await call('/budgets', 'POST', draftBudget, token);
+    expect(response.status).toBe(201);
+    const item = (await response.json()) as Budget;
+    const saved = await call('/budgets', 'POST', { ...draftBudget, limit: 60000 }, token);
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ id: item.id, limit: 60000 });
+    expect(
+      (await call('/budgets/' + item.id, 'PUT', { ...draftBudget, limit: 70000 }, token)).status,
+    ).toBe(200);
+    expect((await call('/budgets', 'POST', { ...draftBudget, limit: 0 }, token)).status).toBe(400);
+    await call('/transactions', 'POST', draft, token);
+    expect((await call('/budgets/' + item.id, 'DELETE', undefined, token)).status).toBe(204);
+    expect(await (await call('/transactions', 'GET', undefined, token)).json()).toHaveLength(1);
+  });
+  it('applies combined Unicode search/date/amount/type filters and stable time sorting', async () => {
+    const { token } = await register();
+    const first = (await (await call('/transactions', 'POST', draft, token)).json()) as Transaction;
+    const second = (await (
+      await call('/transactions', 'POST', draft, token)
+    ).json()) as Transaction;
+    await call('/transactions', 'POST', { ...draft, time: '08:00' }, token);
+    const response = await call(
+      '/transactions?q=' +
+        encodeURIComponent('ПРОДУКТЫ') +
+        '&type=expense&categoryId=food&dateFrom=2026-12-10&dateTo=2026-12-10&minAmount=12345&maxAmount=12345',
+      'GET',
+      undefined,
+      token,
+    );
+    const rows = (await response.json()) as Transaction[];
+    expect(rows.map((t) => t.id).slice(0, 2)).toEqual([second.id, first.id]);
+    expect((await call('/transactions?sort=bad', 'GET', undefined, token)).status).toBe(400);
+    expect(
+      (await call('/transactions?minAmount=2&maxAmount=1', 'GET', undefined, token)).status,
+    ).toBe(400);
+  });
+  it('handles CORS preflight and refuses an unapproved origin', async () => {
+    const { token } = await register();
+    const allowed = await call('/categories', 'GET', undefined, token, 'https://frontend.test');
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://frontend.test');
+    expect((await call('/categories', 'GET', undefined, token, 'https://evil.test')).status).toBe(
+      403,
+    );
+    const preflight = await fetch(base + '/transactions', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://frontend.test',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization,content-type',
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('Authorization');
+  });
 });
