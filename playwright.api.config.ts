@@ -17,7 +17,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'npm run build:full && tsx scripts/e2e-server.ts',
+    command: 'npm start',
+    env: { PORT: '3011', DATABASE_PATH: ':memory:', VITE_API_URL: '/api' },
     url: 'http://127.0.0.1:3011/api/health',
     reuseExistingServer: false,
   },

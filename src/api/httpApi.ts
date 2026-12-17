@@ -6,36 +6,7 @@ import type {
   TransactionDraft,
   TransactionUpdate,
 } from '../types';
-export interface User {
-  id: string;
-  email: string;
-}
-export interface Credentials {
-  email: string;
-  password: string;
-}
-export interface ImportResult {
-  addedTransactions: number;
-  addedBudgets: number;
-  skipped: number;
-}
-export const TOKEN_KEY = 'fintrack.session.v1';
-export function getToken() {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    throw new Error('Браузер запрещает сохранение сессии. Разрешите localStorage и повторите.');
-  }
-}
-function saveToken(token: string | null) {
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    throw new Error('Не удалось сохранить сессию в браузере. Проверьте localStorage.');
-  }
-}
-export class ApiError extends Error {
+class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
@@ -43,8 +14,7 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const token = getToken();
+async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
@@ -53,10 +23,7 @@ export async function request<T>(path: string, method = 'GET', body?: unknown): 
       {
         method,
         signal: controller.signal,
-        headers: {
-          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-          ...(token ? { Authorization: 'Bearer ' + token } : {}),
-        },
+        headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       },
     );
@@ -77,14 +44,9 @@ export async function request<T>(path: string, method = 'GET', body?: unknown): 
       } catch {
         /* An upstream proxy may return HTML. */
       }
-      if (response.status === 401 && token && getToken() === token) {
-        saveToken(null);
-        window.dispatchEvent(new Event('fintrack:unauthorized'));
-      }
       throw new ApiError(response.status, message);
     }
     const data: unknown = response.status === 204 ? undefined : await response.json();
-    if (getToken() !== token) throw new ApiError(409, 'Сессия изменилась. Повторите запрос.');
     return data as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
@@ -112,31 +74,5 @@ export const httpApi = {
   async deleteBudget(id: string) {
     await request<void>('/budgets/' + encodeURIComponent(id), 'DELETE');
     return id;
-  },
-  importLegacy: (database: unknown) => request<ImportResult>('/import', 'POST', database),
-};
-async function authenticate(path: string, credentials: Credentials) {
-  const result = await request<{ user: User; token: string }>(path, 'POST', credentials);
-  saveToken(result.token);
-  return result.user;
-}
-export const authApi = {
-  register: (credentials: Credentials) => authenticate('/auth/register', credentials),
-  login: (credentials: Credentials) => authenticate('/auth/login', credentials),
-  async restore() {
-    if (!getToken()) return null;
-    try {
-      return await request<User>('/auth/me');
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) return null;
-      throw error;
-    }
-  },
-  async logout() {
-    try {
-      if (getToken()) await request<void>('/auth/session', 'DELETE');
-    } finally {
-      saveToken(null);
-    }
   },
 };

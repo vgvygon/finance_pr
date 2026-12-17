@@ -1,6 +1,5 @@
 import express, { type ErrorRequestHandler } from 'express';
 import cors from 'cors';
-import helmet from 'helmet';
 import { Repository } from './database.js';
 import { FinanceService } from './service.js';
 import { HttpError } from './validation.js';
@@ -9,17 +8,11 @@ export interface ServerOptions {
   dbPath: string;
   origins: string[];
   staticDirectory?: string;
-  limitAuth?: boolean;
-  trustProxy?: boolean;
 }
 export function createServerApp(options: ServerOptions) {
   const repository = new Repository(options.dbPath);
   const app = express();
   app.disable('x-powered-by');
-  if (options.trustProxy) app.set('trust proxy', 1);
-  app.use(
-    helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'cross-origin' } }),
-  );
   app.use('/api', (_req, res, next) => {
     res.set('Cache-Control', 'no-store');
     next();
@@ -32,11 +25,11 @@ export function createServerApp(options: ServerOptions) {
         else callback(new HttpError(403, 'CORS', 'Этот origin не разрешён.'));
       },
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type'],
     }),
   );
-  app.use(express.json({ limit: '5mb' }));
-  app.use('/api', createRouter(new FinanceService(repository), options.limitAuth));
+  app.use(express.json());
+  app.use('/api', createRouter(new FinanceService(repository)));
   app.use('/api', (_req, _res, next) =>
     next(new HttpError(404, 'NOT_FOUND', 'Маршрут API не найден.')),
   );
@@ -69,12 +62,10 @@ export function createServerApp(options: ServerOptions) {
       return;
     }
     if (typeof error === 'object' && error !== null && 'status' in error && error.status === 413) {
-      res
-        .status(413)
-        .json({ error: { code: 'TOO_LARGE', message: 'Размер запроса превышает 5 МБ.' } });
+      res.status(413).json({ error: { code: 'TOO_LARGE', message: 'Слишком большой запрос.' } });
       return;
     }
-    console.error('Unhandled API error', error);
+    console.error('Unhandled API error:', error instanceof Error ? error.name : 'Unknown error');
     res
       .status(500)
       .json({ error: { code: 'INTERNAL', message: 'Ошибка сервера. Повторите запрос позже.' } });

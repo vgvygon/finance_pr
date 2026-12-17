@@ -1,29 +1,29 @@
 import { resolve } from 'node:path';
 import { createServerApp } from './app.js';
+
 const port = Number(process.env.PORT ?? 3001);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be 1..65535');
+const host = process.env.RENDER === 'true' ? '0.0.0.0' : '127.0.0.1';
 const origins = [
   process.env.CORS_ORIGINS ?? 'http://127.0.0.1:5173,http://localhost:5173',
-  process.env.PUBLIC_ORIGIN ?? process.env.RENDER_EXTERNAL_URL ?? 'http://127.0.0.1:3001',
+  process.env.RENDER_EXTERNAL_URL ?? '',
 ]
-  .join(',')
-  .split(',')
+  .flatMap((value) => value.split(','))
   .map((origin) => origin.trim())
   .filter(Boolean);
+
 const { app, repository } = createServerApp({
-  dbPath: resolve(process.env.DATABASE_PATH ?? 'data/fintrack.sqlite'),
-  origins,
-  staticDirectory: resolve('dist'),
-  trustProxy: process.env.TRUST_PROXY === '1',
+  dbPath: process.env.DATABASE_PATH || './data/fintrack-local.sqlite',
+  origins: ['http://127.0.0.1:' + port, 'http://localhost:' + port, ...origins],
+  staticDirectory: resolve('dist-server/public'),
 });
-const server = app.listen(port, process.env.HOST ?? '127.0.0.1', () =>
-  console.log('FinTrack server: http://' + (process.env.HOST ?? '127.0.0.1') + ':' + port),
+
+const server = app.listen(port, host, () =>
+  console.log('FinTrack ' + (process.env.RENDER_EXTERNAL_URL || 'http://127.0.0.1:' + port) + '/'),
 );
+
 function shutdown() {
-  server.close(() => {
-    repository.close();
-    process.exit(0);
-  });
+  server.close(() => repository.close());
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

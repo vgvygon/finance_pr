@@ -27,18 +27,15 @@ const transactionsSlice = createSlice({
   reducers: {},
   extraReducers: (builder) => {
     builder
-      .addCase(fetchTransactions.pending, (state, action) => {
-        state.requestId = action.meta.requestId;
+      .addCase(fetchTransactions.pending, (state) => {
         state.status = 'loading';
         state.error = null;
       })
       .addCase(fetchTransactions.fulfilled, (state, action) => {
-        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.items = action.payload;
         state.status = 'success';
       })
       .addCase(fetchTransactions.rejected, (state, action) => {
-        if (state.requestId && state.requestId !== action.meta.requestId) return;
         state.status = 'error';
         state.error = action.error.message ?? 'Не удалось загрузить операции.';
       })

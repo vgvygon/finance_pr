@@ -1,3 +1,4 @@
+import { categories } from './categories';
 import type { Database } from '../types';
 import { currentMonth } from '../utils/finance';
 export function createDemoDatabase(): Database {
@@ -5,15 +6,7 @@ export function createDemoDatabase(): Database {
   const [year, number] = month.split('-').map(Number);
   return {
     version: 1,
-    categories: [
-      { id: 'food', name: 'Продукты', type: 'expense' },
-      { id: 'home', name: 'Дом', type: 'expense' },
-      { id: 'transport', name: 'Транспорт', type: 'expense' },
-      { id: 'leisure', name: 'Досуг', type: 'expense' },
-      { id: 'other', name: 'Другое', type: 'expense' },
-      { id: 'salary', name: 'Зарплата', type: 'income' },
-      { id: 'freelance', name: 'Подработка', type: 'income' },
-    ],
+    categories: categories.map((category) => ({ ...category })),
     transactions: [
       {
         id: 'demo-1',

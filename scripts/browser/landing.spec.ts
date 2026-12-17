@@ -6,6 +6,10 @@ for (const landing of ['./', 'index.html', './#features']) {
     baseURL,
   }) => {
     const errors: string[] = [];
+    const apiRequests: string[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.includes('/api/')) apiRequests.push(request.url());
+    });
     const resources: { url: string; status: number; type: string; contentType: string }[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('requestfailed', (request) => {
@@ -48,5 +52,6 @@ for (const landing of ['./', 'index.html', './#features']) {
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Операции' })).toBeVisible();
     expect(errors).toEqual([]);
+    expect(apiRequests).toEqual([]);
   });
 }

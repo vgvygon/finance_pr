@@ -24,9 +24,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command:
-      'npm run build:demo && npm run preview -- --port 4173 --strictPort --base /finance_pr/',
+    command: 'npm run build && npm run preview -- --port 4173 --strictPort --base /finance_pr/',
     url: 'http://127.0.0.1:4173/finance_pr/',
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
   },
 });
